@@ -8,6 +8,18 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `docs/spec-desempenho-augsynth.md` — performance specification (in
+  Portuguese) for `AugSynth.fit` and the LOO-CV of lambda in particular, for
+  the one-treated × 500-donor case. A proposal: nothing in it is implemented.
+  It carries the measured baseline and profile, the two proposed internal
+  changes (dual-form ridge with one decomposition per fold; NNLS with a
+  uniqueness certificate and the current Clarabel path as fallback), the
+  candidate table, acceptance criteria, a staged plan and the decisions left
+  to the maintainer. Measured against 0.6.0; the fit code it analyses is
+  unchanged in 0.7.0.
+
 ## [0.7.0] - 2026-10-20
 
 A diagnostics release for conformal inference: two guards against the CWZ
