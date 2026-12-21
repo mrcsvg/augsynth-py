@@ -15,7 +15,7 @@ ad campaigns. The roadmap targets feature parity with:
 
 - The R [`augsynth`](https://github.com/ebenmichael/augsynth) package
   (estimators).
-- Meta's R [`GeoLift`](https://github.com/facebookincubator/GeoLift) package
+- Meta's R [`GeoLift`](https://github.com/facebookincubator/GeoLift-Legacy) package
   (orchestration: power analysis, market selection, multi-cell).
 
 ## Why another synthetic control package
