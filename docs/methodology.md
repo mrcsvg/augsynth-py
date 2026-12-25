@@ -151,14 +151,20 @@ The ridge is stated above as a $J \times J$ primal system. R `augsynth`
 uses the equivalent $T_0 \times T_0$ dual; the two formulations produce
 identical $\gamma$ under the Woodbury identity
 $(X^\top X + \lambda I_p)^{-1} X^\top = X^\top (X X^\top + \lambda I_n)^{-1}$.
-The primal is preferred here because the $J \times J$ matrix is the natural
-home of the donor-weight interpretation that BFR §2.4 Lemma 1 calls out.
+The primal is how the estimator is stated, because the $J \times J$ matrix is
+the natural home of the donor-weight interpretation that BFR §2.4 Lemma 1
+calls out. It is *computed* on whichever side is smaller: `_ridge_factor`
+eigendecomposes the Gram matrix of dimension $\min(T_0, J)$ and `_ridge_solve`
+rescales it for each $\lambda > 0$. The case $\lambda = 0$ solves the primal
+normal equations directly, so a singular system still raises.
 
 **Cross-validation.** Per BFR 2021 §3.2, $\lambda$ is selected by leave-one-
 out CV over pre-treatment periods. For each candidate $\lambda$ and each
 held-out pre-period $t$, `_loo_cv_lambda` refits $\omega$ and $\gamma$ on
 the remaining $T_0 - 1$ rows and records the squared prediction error at
-$t$. The argmin over the grid is returned. The default grid (per design-doc
+$t$. Neither $\omega$ nor the ridge factorization depends on $\lambda$, so each
+fold costs one simplex solve and one eigendecomposition whatever the grid
+size. The argmin over the grid is returned. The default grid (per design-doc
 D6) is
 
 $$
