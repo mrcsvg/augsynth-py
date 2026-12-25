@@ -53,7 +53,10 @@ jobs:
         run: |
           Rscript -e 'install.packages(c("remotes", "Synth", "SCtools"), repos="https://cloud.r-project.org")'
           Rscript -e 'remotes::install_github("ebenmichael/augsynth", upgrade = "never")'
-          Rscript -e 'remotes::install_github("facebookincubator/GeoLift", upgrade = "never")'
+          # The R GeoLift package lives in GeoLift-Legacy: in December 2026
+          # facebookincubator/GeoLift became Meta's Python package (no DESCRIPTION
+          # at its root, so install_github fails there).
+          Rscript -e 'remotes::install_github("facebookincubator/GeoLift-Legacy", upgrade = "never")'
 
       - name: Install Python package with validation extras
         run: |
