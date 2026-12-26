@@ -12,13 +12,26 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - `docs/spec-desempenho-augsynth.md` — performance specification (in
   Portuguese) for `AugSynth.fit` and the LOO-CV of lambda in particular, for
-  the one-treated × 500-donor case. A proposal: nothing in it is implemented.
+  the one-treated × 500-donor case. Stage 1 is implemented (see Changed); the
+  rest is a proposal.
   It carries the measured baseline and profile, the two proposed internal
   changes (dual-form ridge with one decomposition per fold; NNLS with a
   uniqueness certificate and the current Clarabel path as fallback), the
   candidate table, acceptance criteria, a staged plan and the decisions left
   to the maintainer. Measured against 0.6.0; the fit code it analyses is
   unchanged in 0.7.0.
+
+### Changed
+
+- `AugSynth.fit` with a cross-validated `lambda_` does one eigendecomposition
+  per fold, on the smaller of the two Gram matrices, instead of one `J x J`
+  solve per fold and grid point (stage 1 of the performance specification).
+  With the default 50-point grid and 500 donors the fit is 8x to 21x faster
+  (48 and 12 pre-periods); at 39 donors x 75 periods, 1.2x. Same
+  estimator and same selected `lambda_`; results move only by rounding.
+  `lambda_ = 0` keeps the previous direct solve. When the factorization
+  itself fails, the LOO-CV error names the held-out period but no `lambda`,
+  since one factorization serves the whole grid.
 
 ### Fixed
 

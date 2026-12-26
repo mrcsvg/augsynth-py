@@ -1,8 +1,9 @@
 # Especificação — desempenho do ajuste de `AugSynth`
 
 **Data**: 2026-12-20. **Versão analisada**: 0.6.0 (`main` em `d8b165b`).
-**Status**: proposta — nada aqui foi implementado no pacote. Os protótipos de
-medição ficaram fora do repositório e são descartáveis; as fórmulas de que a
+**Status**: etapa 1 (ridge dual, §6) implementada; as demais seguem como
+proposta. Os números e trechos de código abaixo descrevem a versão analisada,
+anterior à etapa 1. Os protótipos de medição ficaram fora do repositório e são descartáveis; as fórmulas de que a
 implementação precisa estão reproduzidas neste documento.
 
 **Objetivo**: tornar `AugSynth.fit` (e a validação cruzada de λ em particular)

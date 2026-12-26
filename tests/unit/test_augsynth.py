@@ -443,8 +443,9 @@ def test_loo_cv_omega_is_lambda_invariant(rng: np.random.Generator) -> None:
     ``Synth._solve_simplex_qp`` takes no penalty argument, so each fold's
     ``omega`` is identical at every grid point and is solved once per fold
     rather than once per (fold, lambda). This pins that claim against the
-    un-hoisted reference implementation: same solver, same inputs, so the
-    agreement is exact rather than within a tolerance.
+    un-hoisted reference implementation. Agreement is to rounding, not
+    bit-for-bit: the CV projects the held-out row onto the ridge factor
+    instead of forming ``gamma`` for each lambda.
     """
     y_pre_donors = rng.normal(0.0, 1.0, (14, 5))
     y_pre_treated = rng.normal(0.0, 1.0, 14)
@@ -468,7 +469,8 @@ def test_loo_cv_omega_is_lambda_invariant(rng: np.random.Generator) -> None:
 
     best_lambda, cv_path = _loo_cv_lambda(y_pre_donors, y_pre_treated, grid)
 
-    np.testing.assert_array_equal(cv_path, expected_path)
+    np.testing.assert_array_equal(cv_path[:, 0], grid)
+    np.testing.assert_allclose(cv_path[:, 1], expected_path[:, 1], rtol=1e-7)
     assert best_lambda == expected_best
 
 
@@ -970,22 +972,119 @@ def test_loo_cv_wraps_solver_failure_with_fold_context(
         _loo_cv_lambda(y_pre_donors, y_pre_treated, grid)
 
 
-def test_loo_cv_wraps_ridge_failure_with_lambda_and_fold_context(
+def test_loo_cv_wraps_ridge_failure_with_lambda_and_fold_context() -> None:
+    """A ridge failure specific to one grid point reports lambda and t.
+
+    Only ``lambda = 0`` can be singular; with identical donors the normal
+    equations are exactly so, while the 0.5 entry is solvable.
+    """
+    y_pre_donors = np.array([[1.0, 1.0], [2.0, 2.0], [3.0, 3.0]], dtype=np.float64)
+    y_pre_treated = np.array([1.0, 2.5, 3.0], dtype=np.float64)
+    grid = np.array([0.5, 0.0], dtype=np.float64)
+
+    with pytest.raises(RuntimeError, match=r"ridge fit failed at lambda=0, held-out t=0"):
+        _loo_cv_lambda(y_pre_donors, y_pre_treated, grid)
+
+
+def test_loo_cv_wraps_ridge_factorization_failure_with_fold_context(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A ridge-step failure inside the grid loop still reports lambda and t.
-
-    The companion to the simplex case above: ``gamma`` genuinely depends on
-    the penalty, so both coordinates are needed to locate the failure.
-    """
+    """The factorization serves the whole grid, so its failure names only t."""
     y_pre_donors = np.array([[1.0, 0.0], [0.0, 1.0], [1.0, 1.0]], dtype=np.float64)
     y_pre_treated = np.array([1.0, 2.0, 3.0], dtype=np.float64)
-    grid = np.array([0.5], dtype=np.float64)
 
-    def always_fail(*args: object, **kwargs: object) -> tuple[np.ndarray, np.ndarray]:
-        raise np.linalg.LinAlgError("simulated singular matrix")
+    def always_fail(y_pre_donors: np.ndarray) -> None:
+        raise np.linalg.LinAlgError("simulated non-convergence")
 
-    monkeypatch.setattr("augsynth_py.synth.augmented._ridge_augment", always_fail)
+    monkeypatch.setattr("augsynth_py.synth.augmented._ridge_factor", always_fail)
 
-    with pytest.raises(RuntimeError, match=r"ridge fit failed at lambda=0\.5.*t=0"):
-        _loo_cv_lambda(y_pre_donors, y_pre_treated, grid)
+    with pytest.raises(RuntimeError, match=r"ridge factorization failed at held-out t=0"):
+        _loo_cv_lambda(y_pre_donors, y_pre_treated, np.array([0.5], dtype=np.float64))
+
+
+def _primal_gamma(omega: np.ndarray, y0: np.ndarray, y1: np.ndarray, lambda_: float) -> np.ndarray:
+    """BFR 2021 Section 2.3 closed form, solved literally as a J x J system."""
+    lhs = y0.T @ y0 + lambda_ * np.eye(y0.shape[1])
+    return np.linalg.solve(lhs, y0.T @ (y1 - y0 @ omega))
+
+
+@pytest.mark.parametrize(("n_periods", "n_donors"), [(12, 60), (60, 12), (20, 20)])
+@pytest.mark.parametrize("lambda_", [1e-3, 1.0, 1e3])
+def test_ridge_augment_matches_primal_form_on_either_side(
+    rng: np.random.Generator, n_periods: int, n_donors: int, lambda_: float
+) -> None:
+    """The factored solve equals the primal closed form for T < J, T > J, T = J."""
+    y0 = rng.normal(0.0, 1.0, (n_periods, n_donors))
+    y1 = rng.normal(0.0, 1.0, n_periods)
+    omega = np.full(n_donors, 1.0 / n_donors)
+
+    gamma, pre_correction = _ridge_augment(omega, y0, y1, lambda_)
+
+    np.testing.assert_allclose(gamma, _primal_gamma(omega, y0, y1, lambda_), atol=1e-8)
+    np.testing.assert_allclose(pre_correction, y0 @ gamma, atol=1e-12)
+
+
+def test_ridge_zero_lambda_keeps_the_primal_solve(rng: np.random.Generator) -> None:
+    """lambda = 0 is plain OLS when identified and an error when singular."""
+    y0 = rng.normal(0.0, 1.0, (12, 4))
+    y1 = rng.normal(0.0, 1.0, 12)
+    omega = np.full(4, 0.25)
+
+    gamma, _ = _ridge_augment(omega, y0, y1, 0.0)
+    np.testing.assert_array_equal(gamma, _primal_gamma(omega, y0, y1, 0.0))
+
+    _, cv_path = _loo_cv_lambda(y0, y1, np.array([0.0, 1e-9]))
+    assert cv_path[0, 1] == pytest.approx(cv_path[1, 1], rel=1e-6)
+
+    with pytest.raises(np.linalg.LinAlgError):
+        _ridge_augment(np.array([0.5, 0.5]), np.ones((3, 2)), np.arange(3.0), 0.0)
+
+
+def test_loo_cv_rejects_negative_lambda(rng: np.random.Generator) -> None:
+    with pytest.raises(ValueError, match="non-negative"):
+        _loo_cv_lambda(rng.normal(0.0, 1.0, (6, 3)), rng.normal(0.0, 1.0, 6), np.array([1.0, -1.0]))
+
+
+@pytest.mark.parametrize(("n_periods", "n_donors"), [(12, 80), (24, 80), (30, 15)])
+def test_loo_cv_matches_primal_reference(
+    rng: np.random.Generator, n_periods: int, n_donors: int
+) -> None:
+    """Same grid index and loss path as one primal solve per (fold, lambda)."""
+    factors = rng.normal(0.0, 1.0, (n_periods, 3)).cumsum(axis=0)
+    y0 = factors @ rng.normal(0.0, 1.0, (3, n_donors))
+    y0 += rng.normal(0.0, 0.5, y0.shape)
+    # A level outside the donor hull keeps the SCM residual away from zero.
+    y1 = y0[:, :3].mean(axis=1) + 10.0 + rng.normal(0.0, 0.5, n_periods)
+    grid = _build_auto_lambda_grid(y1)
+
+    expected = np.zeros(len(grid))
+    for t in range(n_periods):
+        y0_lo, y1_lo = np.delete(y0, t, axis=0), np.delete(y1, t)
+        omega = Synth._solve_simplex_qp(y1_lo, y0_lo)
+        for i, lam in enumerate(grid):
+            gamma = _primal_gamma(omega, y0_lo, y1_lo, float(lam))
+            expected[i] += (y1[t] - y0[t] @ (omega + gamma)) ** 2
+
+    best_lambda, cv_path = _loo_cv_lambda(y0, y1, grid)
+
+    np.testing.assert_allclose(cv_path[:, 1], expected, rtol=1e-7)
+    assert best_lambda == grid[int(expected.argmin())]
+
+
+def test_loo_cv_factors_once_per_fold(
+    rng: np.random.Generator, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Decomposition count scales with T0 alone, whatever the grid size."""
+    import augsynth_py.synth.augmented as augmented
+
+    calls = 0
+    original = augmented._ridge_factor
+
+    def counting_factor(y_pre_donors: np.ndarray) -> augmented._RidgeFactor:
+        nonlocal calls
+        calls += 1
+        return original(y_pre_donors)
+
+    monkeypatch.setattr(augmented, "_ridge_factor", counting_factor)
+    _loo_cv_lambda(rng.normal(size=(9, 20)), rng.normal(size=9), np.logspace(-3, 3, 30))
+    assert calls == 9

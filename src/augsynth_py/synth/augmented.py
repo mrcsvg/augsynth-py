@@ -86,6 +86,78 @@ class _RidgeAugmentResult:
     lambda_: float
 
 
+@dataclass(frozen=True)
+class _RidgeFactor:
+    r"""Spectral factorization of the ridge step, reusable across penalties.
+
+    With :math:`X = Y_{0,\text{pre}}`, the ridge solution for a residual
+    :math:`r` at any :math:`\lambda > 0` is
+
+    .. math::
+
+        \gamma(\lambda) = B \, \mathrm{diag}\bigl(1 / (s_i + \lambda)\bigr)
+        \, L^\top r.
+
+    Attributes
+    ----------
+    basis
+        :math:`B`, shape ``(J, m)`` with ``m = min(T, J)``.
+    left
+        :math:`L`, shape ``(T, m)``.
+    eigenvalues
+        :math:`s`, shape ``(m,)``, non-negative.
+    """
+
+    basis: NDArray[np.float64]
+    left: NDArray[np.float64]
+    eigenvalues: NDArray[np.float64]
+
+
+def _ridge_factor(y_pre_donors: NDArray[np.float64]) -> _RidgeFactor:
+    r"""Factor the donor matrix once so any number of penalties can be solved.
+
+    Eigendecomposes the smaller of the two Gram matrices of
+    :math:`X = Y_{0,\text{pre}}` (shape ``(T, J)``):
+
+    - ``J < T`` (primal): :math:`X^\top X = V S V^\top`, so the BFR 2021
+      Section 2.3 closed form is :math:`V (S + \lambda I)^{-1} (X V)^\top r`.
+    - otherwise (dual): :math:`X X^\top = U S U^\top`, and the identity
+      :math:`(X^\top X + \lambda I_J)^{-1} X^\top = X^\top (X X^\top +
+      \lambda I_T)^{-1}` gives :math:`(X^\top U) (S + \lambda I)^{-1}
+      U^\top r`.
+    """
+    n_periods, n_donors = y_pre_donors.shape
+    basis: NDArray[np.float64]
+    left: NDArray[np.float64]
+    if n_donors < n_periods:
+        eigenvalues, basis = np.linalg.eigh(y_pre_donors.T @ y_pre_donors)
+        left = y_pre_donors @ basis
+    else:
+        eigenvalues, left = np.linalg.eigh(y_pre_donors @ y_pre_donors.T)
+        basis = y_pre_donors.T @ left
+    # A Gram matrix is PSD; rounding can leave null directions slightly
+    # negative, which would cancel against a small lambda.
+    return _RidgeFactor(basis=basis, left=left, eigenvalues=np.maximum(eigenvalues, 0.0))
+
+
+def _ridge_solve(
+    factor: _RidgeFactor,
+    residual: NDArray[np.float64],
+    lambdas: NDArray[np.float64],
+) -> NDArray[np.float64]:
+    r"""Ridge solutions for every penalty, as coordinates in ``factor.basis``.
+
+    Returns shape ``(m, len(lambdas))``; column ``i`` is the vector ``c`` with
+    :math:`\gamma(\lambda_i) = B c`. Coordinates rather than :math:`\gamma`
+    itself, so a caller that only needs a projection ``x @ gamma`` for the
+    whole grid (LOO-CV) can form ``(x @ B) @ c`` without materializing one
+    length-``J`` vector per penalty. All ``lambdas`` must be positive.
+    """
+    projected = factor.left.T @ residual
+    coords: NDArray[np.float64] = projected[:, None] / (factor.eigenvalues[:, None] + lambdas)
+    return coords
+
+
 def _ridge_augment(
     scm_weights: NDArray[np.float64],
     y_pre_donors: NDArray[np.float64],
@@ -146,16 +218,25 @@ def _ridge_augment(
     See BFR 2021 Section 2.4 Lemma 1 for the interpretation as an additive
     correction to the SCM weights: ``omega + gamma`` are the effective
     AugSynth weights.
+
+    For ``lambda_ > 0`` the system is solved on its smaller side, ``min(T0,
+    J)``, through :func:`_ridge_factor` and :func:`_ridge_solve`, the same
+    helpers the LOO-CV uses. ``lambda_ == 0`` solves the primal ``J x J``
+    normal equations directly: that system is singular when ``J > T0``, and
+    must fail as such rather than silently return a pseudo-inverse solution.
     """
     if lambda_ < 0:
         raise ValueError(f"lambda_ must be non-negative; got {lambda_}.")
 
-    n_donors = y_pre_donors.shape[1]
     residual = y_pre_treated - y_pre_donors @ scm_weights
-    gram = y_pre_donors.T @ y_pre_donors
-    lhs = gram + lambda_ * np.eye(n_donors, dtype=np.float64)
-    rhs = y_pre_donors.T @ residual
-    gamma = np.linalg.solve(lhs, rhs).astype(np.float64, copy=False)
+    gamma: NDArray[np.float64]
+    if lambda_ == 0:
+        gram = y_pre_donors.T @ y_pre_donors
+        gamma = np.linalg.solve(gram, y_pre_donors.T @ residual).astype(np.float64, copy=False)
+    else:
+        factor = _ridge_factor(y_pre_donors)
+        coords = _ridge_solve(factor, residual, np.array([lambda_], dtype=np.float64))
+        gamma = factor.basis @ coords[:, 0]
     pre_correction: NDArray[np.float64] = y_pre_donors @ gamma
     return gamma, pre_correction
 
@@ -383,13 +464,10 @@ def _loo_cv_lambda(
     2. Refit ``omega`` via ``Synth._solve_simplex_qp`` on the T0-1 remaining
        rows. **This does not depend on lambda**, so it is solved once per
        fold and reused across the whole grid (see Notes).
-
-    Then, for each lambda in ``lambda_grid`` and each fold ``t``:
-
-    3. Refit ``gamma`` via :func:`_ridge_augment` on the fold's rows at this
-       lambda, reusing the fold's ``omega``.
-    4. Predict the held-out outcome: ``y_pre_donors[t] @ (omega + gamma)``.
-    5. Accumulate the squared prediction error.
+    3. Factor the fold's donor matrix once (:func:`_ridge_factor`) and solve
+       for ``gamma`` at every lambda in ``lambda_grid`` (:func:`_ridge_solve`).
+    4. Predict the held-out outcome ``y_pre_donors[t] @ (omega + gamma)`` for
+       every lambda and accumulate the squared prediction error.
 
     Sum across ``t`` to get the CV loss for this lambda. Return the argmin
     lambda and the full path.
@@ -418,27 +496,28 @@ def _loo_cv_lambda(
     Raises
     ------
     ValueError
-        If ``lambda_grid`` is empty, or if ``T0 < 3`` (LOO needs at least
-        two periods of training data after dropping one).
+        If ``lambda_grid`` is empty or has a negative entry, or if ``T0 < 3``
+        (LOO needs at least two periods of training data after dropping one).
+    RuntimeError
+        If a fold's simplex or ridge step fails; the message names the
+        held-out ``t``, and ``lambda`` too where the failure is specific to
+        one grid point.
 
     Notes
     -----
     The simplex fit in step 2 is invariant in ``lambda``:
     :meth:`Synth._solve_simplex_qp` takes no penalty argument, so a given
-    fold yields the same ``omega`` at every grid point. Solving it inside
-    the grid loop therefore cost ``T0 * len(lambda_grid)`` QP solves where
-    ``T0`` suffice — on a 40-unit, 90-day panel with the 50-point auto-grid,
-    3750 solves instead of 75. Hoisting it is pure caching, not an
-    algorithmic change: it is the same solver on the same inputs, and
-    ``cv_path`` is bit-for-bit identical to the un-hoisted form (see
-    ``test_loo_cv_omega_is_lambda_invariant``).
+    fold yields the same ``omega`` at every grid point and ``T0`` solves
+    suffice.
 
-    The ``gram`` and ``rhs`` matrices inside :func:`_ridge_augment` are
-    lambda-invariant per fold too, but caching them as well measured only
-    ~10% on top of this and would require duplicating the BFR 2021 closed
-    form into this loop — a second home for the formula in a parity-critical
-    module. Not worth it; :func:`_ridge_augment` stays the only place gamma
-    is computed.
+    The ridge step needs one eigendecomposition per fold, of dimension
+    ``min(T0 - 1, J)``, regardless of the grid size; each further ``lambda``
+    is a rescaling. Solving the ``J x J`` system per (fold, lambda) instead
+    dominates the fit when ``J >> T0``: at 500 donors, 48 periods and the
+    50-point auto-grid it means 2400 solves of a 500 x 500 system.
+    :func:`_ridge_augment` goes through the same two helpers, so the closed
+    form still has a single home. ``lambda == 0`` grid entries are delegated
+    to :func:`_ridge_augment`, which solves that case directly.
     """
     t0 = y_pre_donors.shape[0]
     n_grid = len(lambda_grid)
@@ -450,44 +529,43 @@ def _loo_cv_lambda(
             f"one fold, the leave-out fit still requires two periods."
         )
 
-    cv_path = np.empty((n_grid, 2), dtype=np.float64)
-    cv_path[:, 0] = np.asarray(lambda_grid, dtype=np.float64)
+    grid = np.asarray(lambda_grid, dtype=np.float64)
+    if np.any(grid < 0):
+        raise ValueError(f"lambda_ must be non-negative; got {float(grid[grid < 0][0])}.")
+    is_zero = grid == 0
+    has_zero = bool(is_zero.any())
 
-    # Precompute the (T0-1, J) leave-out matrices once -- saves T0 * n_grid
-    # rebuilds of the same arrays.
-    leave_one_out_donors = [np.delete(y_pre_donors, t, axis=0) for t in range(t0)]
-    leave_one_out_treated = [np.delete(y_pre_treated, t, axis=0) for t in range(t0)]
-
-    # The simplex fit carries no lambda, so each fold's omega is the same at
-    # every grid point: solve it once per fold rather than once per
-    # (fold, lambda). See the Notes section -- this is caching, not a change
-    # of algorithm, and cv_path is unchanged bit-for-bit.
-    leave_one_out_omega: list[NDArray[np.float64]] = []
+    sq_err = np.zeros(n_grid, dtype=np.float64)
+    corrections = np.empty(n_grid, dtype=np.float64)
     for t in range(t0):
+        y0_lo = np.delete(y_pre_donors, t, axis=0)
+        y1_lo = np.delete(y_pre_treated, t, axis=0)
+        y0_t = y_pre_donors[t]
         try:
-            leave_one_out_omega.append(
-                Synth._solve_simplex_qp(leave_one_out_treated[t], leave_one_out_donors[t])
-            )
+            omega_lo = Synth._solve_simplex_qp(y1_lo, y0_lo)
         except (RuntimeError, np.linalg.LinAlgError) as exc:
             raise RuntimeError(f"LOO-CV simplex fit failed at held-out t={t}: {exc}") from exc
 
-    for lam_idx in range(n_grid):
-        lam = float(lambda_grid[lam_idx])
-        total_sq_err = 0.0
-        for t in range(t0):
-            y0_lo = leave_one_out_donors[t]
-            y1_lo = leave_one_out_treated[t]
-            omega_lo = leave_one_out_omega[t]
+        try:
+            factor = _ridge_factor(y0_lo)
+        except np.linalg.LinAlgError as exc:
+            raise RuntimeError(
+                f"LOO-CV ridge factorization failed at held-out t={t}: {exc}"
+            ) from exc
+        coords = _ridge_solve(factor, y1_lo - y0_lo @ omega_lo, grid[~is_zero])
+        corrections[~is_zero] = (y0_t @ factor.basis) @ coords
+        if has_zero:
             try:
-                gamma_lo, _ = _ridge_augment(omega_lo, y0_lo, y1_lo, lambda_=lam)
-            except (RuntimeError, np.linalg.LinAlgError) as exc:
+                gamma_lo, _ = _ridge_augment(omega_lo, y0_lo, y1_lo, lambda_=0.0)
+            except np.linalg.LinAlgError as exc:
                 raise RuntimeError(
-                    f"LOO-CV ridge fit failed at lambda={lam:g}, held-out t={t}: {exc}"
+                    f"LOO-CV ridge fit failed at lambda=0, held-out t={t}: {exc}"
                 ) from exc
-            pred = float(y_pre_donors[t] @ (omega_lo + gamma_lo))
-            total_sq_err += (float(y_pre_treated[t]) - pred) ** 2
-        cv_path[lam_idx, 1] = total_sq_err
+            corrections[is_zero] = y0_t @ gamma_lo
 
+        sq_err += (y_pre_treated[t] - y0_t @ omega_lo - corrections) ** 2
+
+    cv_path = np.column_stack((grid, sq_err))
     best_idx = int(cv_path[:, 1].argmin())
     best_lambda = float(cv_path[best_idx, 0])
     return best_lambda, cv_path
