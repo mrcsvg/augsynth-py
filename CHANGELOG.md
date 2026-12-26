@@ -8,48 +8,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
-### Added
-
-- `docs/spec-desempenho-augsynth.md` — performance specification (in
-  Portuguese) for `AugSynth.fit` and the LOO-CV of lambda in particular, for
-  the one-treated × 500-donor case. Stage 1 is implemented (see Changed); the
-  rest is a proposal.
-  It carries the measured baseline and profile, the two proposed internal
-  changes (dual-form ridge with one decomposition per fold; NNLS with a
-  uniqueness certificate and the current Clarabel path as fallback), the
-  candidate table, acceptance criteria, a staged plan and the decisions left
-  to the maintainer. Measured against 0.6.0; the fit code it analyses is
-  unchanged in 0.7.0.
-
-### Changed
-
-- `AugSynth.fit` with a cross-validated `lambda_` does one eigendecomposition
-  per fold, on the smaller of the two Gram matrices, instead of one `J x J`
-  solve per fold and grid point (stage 1 of the performance specification).
-  With the default 50-point grid and 500 donors the fit is 8x to 21x faster
-  (48 and 12 pre-periods); at 39 donors x 75 periods, 1.2x. Same
-  estimator and same selected `lambda_`; results move only by rounding.
-  `lambda_ = 0` keeps the previous direct solve. When the factorization
-  itself fails, the LOO-CV error names the held-out period but no `lambda`,
-  since one factorization serves the whole grid.
-
-### Fixed
-
-- The R parity workflow installs the R `GeoLift` oracle from
-  `facebookincubator/GeoLift-Legacy`. In December 2026 upstream turned
-  `facebookincubator/GeoLift` into Meta's Python package and moved the R
-  package (2.7.5, unchanged) to the `-Legacy` repository, so
-  `remotes::install_github("facebookincubator/GeoLift")` fails for want of a
-  `DESCRIPTION` at the repository root. The README link and the local
-  install instructions in `tests/validation_against_r/README.md` follow.
-
-## [0.7.0] - 2026-10-20
+## [0.7.0] - 2026-12-26
 
 A diagnostics release for conformal inference: two guards against the CWZ
 refit absorbing the effect it is meant to test (the interpolating-ridge
 regime, I-5, and the absorbed-share diagnostic, I-6), both documented in
-`docs/known-issues.md` and `docs/methodology.md` §5.9–5.10. No estimate,
-p-value or tolerance changes. The one API change is a new field on the
+`docs/known-issues.md` and `docs/methodology.md` §5.9–5.10. It also makes
+the cross-validated `AugSynth` fit several times faster on wide panels
+(many donors, few pre-periods). No tolerance changes; estimates and
+p-values move only by rounding. The one API change is a new field on the
 frozen `ConformalTestResult` dataclass, which breaks hand-construction of
 that result (hence a minor bump under the 0.x caveat). The R parity suite
 drops its `pandas`/`pyarrow` dependency, and two exploratory case-study
@@ -95,6 +62,15 @@ notebooks are removed.
   being the per-refit primitive of `conformal_interval` and
   `simulate_power`. The field is appended to the frozen dataclass; code
   constructing `ConformalTestResult` by hand must now pass it.
+- `docs/spec-desempenho-augsynth.md` — performance specification (in
+  Portuguese) for `AugSynth.fit` and the LOO-CV of lambda in particular, for
+  the one-treated × 500-donor case. Stage 1 is implemented (see Changed); the
+  rest is a proposal.
+  It carries the measured baseline and profile, the two proposed internal
+  changes (dual-form ridge with one decomposition per fold; NNLS with a
+  uniqueness certificate and the current Clarabel path as fallback), the
+  candidate table, acceptance criteria, a staged plan and the decisions left
+  to the maintainer. Measured against 0.6.0, before stage 1.
 
 ### Changed
 
@@ -105,6 +81,15 @@ notebooks are removed.
   alone; `pandas` and `pyarrow` are dropped from it. Column schemas seen by
   the tests are unchanged except that R integers arrive as `Int64` rather
   than `Int32`. Library code was never affected: `src/` has no pandas.
+- `AugSynth.fit` with a cross-validated `lambda_` does one eigendecomposition
+  per fold, on the smaller of the two Gram matrices, instead of one `J x J`
+  solve per fold and grid point (stage 1 of the performance specification).
+  With the default 50-point grid and 500 donors the fit is 8x to 21x faster
+  (48 and 12 pre-periods); at 39 donors x 75 periods, 1.2x. Same
+  estimator and same selected `lambda_`; results move only by rounding.
+  `lambda_ = 0` keeps the previous direct solve. When the factorization
+  itself fails, the LOO-CV error names the held-out period but no `lambda`,
+  since one factorization serves the whole grid.
 
 ### Removed
 
@@ -116,6 +101,16 @@ notebooks are removed.
   `docs/methodology.md` §5.6, and the robustness module it motivated, §7).
   Last tracked at commit `096737a`. `brazil_states.geojson` stays: the
   showcase notebook uses it.
+
+### Fixed
+
+- The R parity workflow installs the R `GeoLift` oracle from
+  `facebookincubator/GeoLift-Legacy`. In December 2026 upstream turned
+  `facebookincubator/GeoLift` into Meta's Python package and moved the R
+  package (2.7.5, unchanged) to the `-Legacy` repository, so
+  `remotes::install_github("facebookincubator/GeoLift")` fails for want of a
+  `DESCRIPTION` at the repository root. The README link and the local
+  install instructions in `tests/validation_against_r/README.md` follow.
 
 ## [0.6.0] - 2026-10-08
 
